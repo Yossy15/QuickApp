@@ -1,10 +1,11 @@
 use std::str::FromStr;
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
+use crate::compositor;
 use crate::config::Config;
 use crate::launcher;
 use crate::AppState;
@@ -24,8 +25,14 @@ pub fn save_config(state: State<AppState>, cfg: Config) -> Result<(), String> {
     // Single lock for the whole read-modify-write so concurrent commands
     // cannot interleave and clobber each other.
     let mut guard = lock(&state.config);
-    // Hotkey changes go through set_hotkey so registration stays in sync.
-    let cfg = Config { hotkey: guard.hotkey.clone(), ..cfg };
+    // On native backends hotkey changes must go through set_hotkey so
+    // registration stays in sync; elsewhere (compositor-managed or unsupported)
+    // the stored value is just a preference, so accept what the UI sent.
+    let cfg = if compositor::hotkey_backend() == "native" {
+        Config { hotkey: guard.hotkey.clone(), ..cfg }
+    } else {
+        cfg
+    };
     crate::config::save(&state.config_path, &cfg).map_err(|e| e.to_string())?;
     *guard = cfg;
     Ok(())
@@ -33,6 +40,12 @@ pub fn save_config(state: State<AppState>, cfg: Config) -> Result<(), String> {
 
 #[tauri::command]
 pub fn set_hotkey(app: AppHandle, state: State<AppState>, accel: String) -> Result<(), String> {
+    if compositor::hotkey_backend() != "native" {
+        return Err(format!(
+            "Global hotkeys are not delivered on this session (backend: {})",
+            compositor::hotkey_backend()
+        ));
+    }
     let accel = accel.trim().to_string();
     // Validate before touching any registration.
     let new_sc = Shortcut::from_str(&accel).map_err(|e| format!("Invalid hotkey '{accel}': {e}"))?;
@@ -103,10 +116,10 @@ pub fn open_settings(app: AppHandle, slot: Option<u8>) -> Result<(), String> {
 /// Show the settings window (optionally highlighting a slot) and hide overlay.
 /// Shared by the tray menu and the open_settings command.
 pub fn open_settings_window(app: &AppHandle, slot: Option<u8>) {
+    if let Some(state) = app.try_state::<AppState>() {
+        *state.pending_slot.lock().unwrap_or_else(|e| e.into_inner()) = slot;
+    }
     if let Some(w) = app.get_webview_window("settings") {
-        if let Some(s) = slot {
-            let _ = w.emit("open-slot", s);
-        }
         let _ = w.show();
         let _ = w.center();
         let _ = w.set_focus();
@@ -114,6 +127,29 @@ pub fn open_settings_window(app: &AppHandle, slot: Option<u8>) {
     if let Some(m) = app.get_webview_window("main") {
         let _ = m.hide();
     }
+}
+
+/// Returns and clears the slot the settings window should highlight. The
+/// settings webview is created at startup, so a one-shot event can be missed
+/// if it fires before the page finished loading; the frontend polls this when
+/// the window gains focus instead.
+#[tauri::command]
+pub fn take_pending_slot(state: State<AppState>) -> Option<u8> {
+    state
+        .pending_slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+}
+
+#[tauri::command]
+pub fn get_hotkey_status() -> &'static str {
+    compositor::hotkey_backend()
+}
+
+#[tauri::command]
+pub fn install_compositor_hotkey(accel: String) -> Result<String, String> {
+    compositor::install_compositor_hotkey(accel.trim())
 }
 
 #[tauri::command]
@@ -126,6 +162,11 @@ pub fn hide_win(app: AppHandle, win: String) -> Result<(), String> {
             .map_err(|e| e.to_string()),
         _ => Err(format!("unknown window '{win}'")),
     }
+}
+
+#[tauri::command]
+pub fn list_apps() -> Vec<crate::app_discovery::AppEntry> {
+    crate::app_discovery::list_apps()
 }
 
 #[tauri::command]

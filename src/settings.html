@@ -21,6 +21,7 @@
         <span>Hotkey</span>
         <input id="hotkey" type="text" readonly placeholder="Click and press keys" />
       </label>
+      <p id="hotkey-note" class="hint" hidden></p>
       <label class="row">
         <span>Show at</span>
         <select id="position">
@@ -48,6 +49,16 @@
       <span id="save-status"></span>
     </div>
   </main>
+
+  <div id="app-picker" class="modal hidden">
+    <div class="modal-box">
+      <input id="app-search" type="text" placeholder="Search installed apps…" />
+      <div id="app-list"></div>
+      <div class="modal-actions">
+        <button id="app-picker-close" class="ghost small">Cancel</button>
+      </div>
+    </div>
+  </div>
   <script type="module" src="scripts/settings.js"></script>
 </body>
 </html>

@@ -1,4 +1,6 @@
+mod app_discovery;
 mod commands;
+mod compositor;
 mod config;
 mod launcher;
 
@@ -14,6 +16,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 pub struct AppState {
     pub config: Mutex<config::Config>,
     pub config_path: PathBuf,
+    /// Slot the settings window should highlight when it next gains focus.
+    pub pending_slot: Mutex<Option<u8>>,
 }
 
 pub fn run() {
@@ -43,22 +47,29 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
-            std::fs::create_dir_all(&dir).ok();
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                eprintln!("quick-launcher: cannot create config dir {}: {e}", dir.display());
+            }
             let config_path = dir.join("config.json");
             let cfg = config::load(&config_path);
             app.manage(AppState {
                 config: Mutex::new(cfg.clone()),
                 config_path,
+                pending_slot: Mutex::new(None),
             });
 
             build_tray(app.handle())?;
-            if let Some(registered) = register_hotkey(app.handle(), &cfg.hotkey) {
-                // Persist fallback if the saved hotkey was unusable.
-                if registered != cfg.hotkey {
-                    if let Some(state) = app.try_state::<AppState>() {
-                        let mut guard = state.config.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.hotkey = registered;
-                        let _ = config::save(&state.config_path, &guard);
+            // tauri-plugin-global-shortcut only works on X11; on Wayland the
+            // hotkey must come from the compositor (see compositor.rs).
+            if compositor::hotkey_backend() == "native" {
+                if let Some(registered) = register_hotkey(app.handle(), &cfg.hotkey) {
+                    // Persist fallback if the saved hotkey was unusable.
+                    if registered != cfg.hotkey {
+                        if let Some(state) = app.try_state::<AppState>() {
+                            let mut guard = state.config.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.hotkey = registered;
+                            let _ = config::save(&state.config_path, &guard);
+                        }
                     }
                 }
             }
@@ -83,6 +94,10 @@ pub fn run() {
             commands::hide_win,
             commands::get_autostart,
             commands::set_autostart,
+            commands::list_apps,
+            commands::take_pending_slot,
+            commands::get_hotkey_status,
+            commands::install_compositor_hotkey,
         ])
         .run(tauri::generate_context!())
         .expect("error while running quick-launcher");
@@ -125,8 +140,10 @@ fn position_window(app: &AppHandle, w: &WebviewWindow) {
     let mut y = cursor.y;
     if let Ok(Some(mon)) = app.monitor_from_point(cursor.x, cursor.y) {
         if let Ok(size) = w.outer_size() {
-            let (mx, my) = (mon.position().x as f64, mon.position().y as f64);
-            let (mw, mh) = (mon.size().width as f64, mon.size().height as f64);
+            // Work area excludes panels/docks so the overlay never lands under them.
+            let area = mon.work_area();
+            let (mx, my) = (area.position.x as f64, area.position.y as f64);
+            let (mw, mh) = (area.size.width as f64, area.size.height as f64);
             let (ww, wh) = (size.width as f64, size.height as f64);
             x = x.clamp(mx, (mx + mw - ww).max(mx));
             y = y.clamp(my, (my + mh - wh).max(my));

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 const slotsEl = document.getElementById("slots");
 const hotkeyEl = document.getElementById("hotkey");
@@ -10,9 +10,16 @@ const autostartEl = document.getElementById("autostart");
 const saveBtn = document.getElementById("save");
 const closeBtn = document.getElementById("close");
 const saveStatus = document.getElementById("save-status");
+const hotkeyNote = document.getElementById("hotkey-note");
+const pickerEl = document.getElementById("app-picker");
+const appSearchEl = document.getElementById("app-search");
+const appListEl = document.getElementById("app-list");
 
 let config;
-let pendingSlot = null;
+let hotkeyBackend = "native";
+let uiReady = false;
+let pickerSlot = null;
+let appsCache = null;
 
 function applyTheme(theme) {
   if (theme === "system") {
@@ -37,6 +44,7 @@ function renderSlots() {
       <input type="text" data-field="name" placeholder="Name" />
       <div class="actions">
         <button class="small" data-act="browse">Browse…</button>
+        <button class="small" data-act="apps">Apps…</button>
         <button class="small" data-act="clear">Clear</button>
       </div>
       <div class="path"></div>`;
@@ -44,10 +52,12 @@ function renderSlots() {
     nameInput.value = slotName(slot);
     nameInput.addEventListener("input", () => (slot.name = nameInput.value || null));
     row.querySelector('[data-act="browse"]').addEventListener("click", () => browse(slot));
+    row.querySelector('[data-act="apps"]').addEventListener("click", () => openPicker(slot));
     row.querySelector('[data-act="clear"]').addEventListener("click", () => {
       slot.exec_path = null;
       slot.args = [];
       slot.name = null;
+      slot.desktop_file = null;
       renderSlots();
     });
     updatePath(row, slot);
@@ -73,12 +83,73 @@ async function browse(slot) {
   }
   if (!selected) return;
   slot.exec_path = selected;
+  slot.desktop_file = /\.desktop$/i.test(selected) ? selected : null;
   if (!slot.name) {
     const base = selected.split(/[\\/]/).pop() || "";
     slot.name = base.replace(/\.(exe|desktop|AppImage)$/i, "") || null;
   }
   renderSlots();
 }
+
+// ---- Installed apps picker ----
+
+async function openPicker(slot) {
+  pickerSlot = slot;
+  pickerEl.classList.remove("hidden");
+  appSearchEl.value = "";
+  appSearchEl.focus();
+  if (appsCache === null) {
+    appListEl.innerHTML = '<div class="app-empty">Loading…</div>';
+    try {
+      appsCache = await invoke("list_apps");
+    } catch (e) {
+      appsCache = [];
+      saveStatus.textContent = String(e);
+    }
+  }
+  renderAppList("");
+}
+
+function closePicker() {
+  pickerEl.classList.add("hidden");
+  pickerSlot = null;
+}
+
+function renderAppList(filter) {
+  const q = filter.trim().toLowerCase();
+  const apps = (appsCache || []).filter(
+    (a) => !q || a.name.toLowerCase().includes(q) || a.exec_path.toLowerCase().includes(q)
+  );
+  appListEl.innerHTML = "";
+  if (!apps.length) {
+    appListEl.innerHTML = '<div class="app-empty">No apps found</div>';
+    return;
+  }
+  for (const app of apps.slice(0, 500)) {
+    const item = document.createElement("button");
+    item.className = "app-item";
+    item.innerHTML = `<span class="app-name"></span><span class="app-path"></span>`;
+    item.querySelector(".app-name").textContent = app.name;
+    item.querySelector(".app-path").textContent = app.exec_path;
+    item.addEventListener("click", () => {
+      if (pickerSlot) {
+        pickerSlot.exec_path = app.exec_path;
+        pickerSlot.args = app.args || [];
+        pickerSlot.desktop_file = app.desktop_file || null;
+        if (!pickerSlot.name) pickerSlot.name = app.name;
+        renderSlots();
+      }
+      closePicker();
+    });
+    appListEl.appendChild(item);
+  }
+}
+
+appSearchEl.addEventListener("input", () => renderAppList(appSearchEl.value));
+document.getElementById("app-picker-close").addEventListener("click", closePicker);
+pickerEl.addEventListener("click", (e) => {
+  if (e.target === pickerEl) closePicker();
+});
 
 // ---- Hotkey recorder ----
 
@@ -128,14 +199,20 @@ hotkeyEl.addEventListener("blur", () => {
 
 saveBtn.addEventListener("click", async () => {
   saveStatus.textContent = "Saving…";
+  let note = "";
   try {
-    if (hotkeyEl.value && hotkeyEl.value !== config.hotkey) {
+    if (hotkeyBackend === "velocityos_command" && hotkeyEl.value) {
+      // On VelocityOS the compositor owns keybindings; (re)install the binding
+      // that runs `quick-launcher --toggle`. Idempotent, so run on every save.
+      note = await invoke("install_compositor_hotkey", { accel: hotkeyEl.value });
+      config.hotkey = hotkeyEl.value;
+    } else if (hotkeyEl.value && hotkeyEl.value !== config.hotkey) {
       await invoke("set_hotkey", { accel: hotkeyEl.value });
       config.hotkey = hotkeyEl.value;
     }
     await invoke("save_config", { cfg: config });
-    saveStatus.textContent = "Saved";
-    setTimeout(() => (saveStatus.textContent = ""), 2000);
+    saveStatus.textContent = note ? `Saved. ${note}` : "Saved";
+    setTimeout(() => (saveStatus.textContent = ""), 6000);
   } catch (e) {
     saveStatus.textContent = String(e);
   }
@@ -143,12 +220,28 @@ saveBtn.addEventListener("click", async () => {
 
 closeBtn.addEventListener("click", () => invoke("hide_win", { win: "settings" }));
 
-// Highlight a slot when opened from an empty overlay cell.
-listen("open-slot", (e) => {
-  pendingSlot = e.payload;
-  const input = slotsEl.querySelectorAll('[data-field="name"]')[pendingSlot - 1];
+// Highlight a slot when the settings window is focused after being opened
+// from an empty overlay cell. Polling on focus (instead of a one-shot event)
+// cannot miss the signal even if the page was still loading.
+function focusSlot(id) {
+  const input = slotsEl.querySelectorAll('[data-field="name"]')[id - 1];
   input?.focus();
   input?.closest(".slot-row")?.scrollIntoView({ block: "center" });
+}
+
+async function consumePendingSlot() {
+  try {
+    const slotId = await invoke("take_pending_slot");
+    if (slotId) focusSlot(slotId);
+  } catch {
+    /* pending slot is best-effort */
+  }
+}
+
+getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+  // Skip until init() has rendered the slot rows, otherwise focusSlot would
+  // find no inputs while take_pending_slot already cleared the value.
+  if (focused && uiReady) consumePendingSlot();
 });
 
 async function init() {
@@ -157,6 +250,16 @@ async function init() {
   renderSlots();
 
   hotkeyEl.value = config.hotkey;
+  hotkeyBackend = await invoke("get_hotkey_status");
+  if (hotkeyBackend === "velocityos_command") {
+    hotkeyNote.textContent =
+      "VelocityOS: the compositor owns shortcuts. Saving writes a binding that runs this app with --toggle.";
+    hotkeyNote.hidden = false;
+  } else if (hotkeyBackend === "unavailable") {
+    hotkeyNote.textContent =
+      "This Wayland session cannot deliver global hotkeys to apps.";
+    hotkeyNote.hidden = false;
+  }
   positionEl.value = config.position;
   themeEl.value = config.theme;
   themeEl.addEventListener("change", () => applyTheme(themeEl.value));
@@ -172,6 +275,10 @@ async function init() {
       autostartEl.checked = !autostartEl.checked;
     }
   });
+
+  uiReady = true;
+  // Covers the case where the window was focused while init() was still running.
+  consumePendingSlot();
 }
 
 init();

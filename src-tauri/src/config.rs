@@ -13,6 +13,11 @@ pub struct Slot {
     pub name: Option<String>,
     pub exec_path: Option<String>,
     pub args: Vec<String>,
+    /// Path to a .desktop file when the slot was picked from installed apps.
+    /// Launching goes through `gio launch` so DBus activation and the
+    /// desktop entry's own environment/fields are honored.
+    #[serde(default)]
+    pub desktop_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +40,7 @@ impl Default for Config {
                     name: None,
                     exec_path: None,
                     args: Vec::new(),
+                    desktop_file: None,
                 })
                 .collect(),
         }
@@ -56,6 +62,7 @@ impl Config {
                         name: None,
                         exec_path: None,
                         args: Vec::new(),
+                        desktop_file: None,
                     })
             })
             .collect();
@@ -76,13 +83,31 @@ impl Config {
     }
 }
 
-/// Load config.json; missing or malformed file falls back to defaults.
+/// Load config.json; missing file falls back to defaults. A file that exists
+/// but fails to parse is moved aside to `<name>.corrupt-<ts>` before falling
+/// back, so the user's data is not silently destroyed.
 pub fn load(path: &Path) -> Config {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Config>(&s).ok())
-        .unwrap_or_default()
-        .normalized()
+    let raw = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(_) => return Config::default().normalized(),
+    };
+    match serde_json::from_str::<Config>(&raw) {
+        Ok(cfg) => cfg.normalized(),
+        Err(e) => {
+            eprintln!("quick-launcher: config at {} is corrupt ({e}); moving aside", path.display());
+            let backup = path.with_extension(format!(
+                "json.corrupt-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0)
+            ));
+            if let Err(e2) = fs::rename(path, &backup) {
+                eprintln!("quick-launcher: failed to move corrupt config aside: {e2}");
+            }
+            Config::default().normalized()
+        }
+    }
 }
 
 /// Atomic write: serialize to a temp file then rename over the target.
@@ -113,8 +138,8 @@ mod tests {
     fn normalized_fills_and_trims_slots() {
         let cfg = Config {
             slots: vec![
-                Slot { id: 2, name: Some("B".into()), exec_path: Some("/bin/b".into()), args: vec![] },
-                Slot { id: 9, name: None, exec_path: Some("/bad".into()), args: vec![] },
+                Slot { id: 2, name: Some("B".into()), exec_path: Some("/bin/b".into()), args: vec![], desktop_file: None },
+                Slot { id: 9, name: None, exec_path: Some("/bad".into()), args: vec![], desktop_file: None },
             ],
             ..Config::default()
         }
