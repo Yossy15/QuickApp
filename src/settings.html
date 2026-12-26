@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quick Launcher Settings</title>
+  <link rel="stylesheet" href="styles/main.css" />
+</head>
+<body class="settings-body">
+  <main class="settings">
+    <h1>Quick Launcher</h1>
+
+    <section>
+      <h2>Slots</h2>
+      <div id="slots"></div>
+    </section>
+
+    <section>
+      <h2>General</h2>
+      <label class="row">
+        <span>Hotkey</span>
+        <input id="hotkey" type="text" readonly placeholder="Click and press keys" />
+      </label>
+      <label class="row">
+        <span>Show at</span>
+        <select id="position">
+          <option value="center">Center of screen</option>
+          <option value="cursor">Mouse cursor</option>
+        </select>
+      </label>
+      <label class="row">
+        <span>Theme</span>
+        <select id="theme">
+          <option value="system">System</option>
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
+        </select>
+      </label>
+      <label class="row">
+        <span>Start on boot</span>
+        <input id="autostart" type="checkbox" />
+      </label>
+    </section>
+
+    <div class="actions">
+      <button id="save">Save</button>
+      <button id="close" class="ghost">Close</button>
+      <span id="save-status"></span>
+    </div>
+  </main>
+  <script type="module" src="scripts/settings.js"></script>
+</body>
+</html>
