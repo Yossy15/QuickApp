@@ -5,7 +5,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 pub const SLOT_COUNT: usize = 6;
-pub const DEFAULT_HOTKEY: &str = "Alt+Space";
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
+/// Former default; configs still holding it are migrated to DEFAULT_HOTKEY
+/// on startup so the old Alt+Space binding does not linger.
+pub const LEGACY_DEFAULT_HOTKEY: &str = "Alt+Space";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Slot {

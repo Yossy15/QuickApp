@@ -51,7 +51,16 @@ pub fn run() {
                 eprintln!("quick-launcher: cannot create config dir {}: {e}", dir.display());
             }
             let config_path = dir.join("config.json");
-            let cfg = config::load(&config_path);
+            let first_run = !config_path.exists();
+            let mut cfg = config::load(&config_path);
+            let mut dirty = first_run;
+            if cfg.hotkey == config::LEGACY_DEFAULT_HOTKEY {
+                cfg.hotkey = config::DEFAULT_HOTKEY.to_string();
+                dirty = true;
+            }
+            if dirty {
+                let _ = config::save(&config_path, &cfg);
+            }
             app.manage(AppState {
                 config: Mutex::new(cfg.clone()),
                 config_path,
