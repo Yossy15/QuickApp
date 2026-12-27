@@ -83,6 +83,12 @@ pub fn run() {
                 }
             }
 
+            // First run: no window would ever appear otherwise (both start
+            // hidden), so open Settings to guide initial setup.
+            if first_run {
+                commands::open_settings_window(app.handle(), None);
+            }
+
             // Auto-hide overlay when it loses focus (click outside, app launch).
             if let Some(w) = app.get_webview_window("main") {
                 let w2 = w.clone();
