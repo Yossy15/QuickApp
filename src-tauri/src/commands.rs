@@ -142,6 +142,18 @@ pub fn take_pending_slot(state: State<AppState>) -> Option<u8> {
         .take()
 }
 
+/// Returns and clears a one-shot notice the settings page should show
+/// (e.g. hotkey registration failure). Polled on init/focus like
+/// take_pending_slot so it cannot be missed during page load.
+#[tauri::command]
+pub fn take_pending_notice(state: State<AppState>) -> Option<String> {
+    state
+        .pending_notice
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+}
+
 #[tauri::command]
 pub fn get_hotkey_status() -> &'static str {
     compositor::hotkey_backend()

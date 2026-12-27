@@ -18,6 +18,8 @@ pub struct AppState {
     pub config_path: PathBuf,
     /// Slot the settings window should highlight when it next gains focus.
     pub pending_slot: Mutex<Option<u8>>,
+    /// One-shot message the settings page should display on next focus.
+    pub pending_notice: Mutex<Option<String>>,
 }
 
 pub fn run() {
@@ -65,20 +67,37 @@ pub fn run() {
                 config: Mutex::new(cfg.clone()),
                 config_path,
                 pending_slot: Mutex::new(None),
+                pending_notice: Mutex::new(None),
             });
 
             build_tray(app.handle())?;
             // tauri-plugin-global-shortcut only works on X11; on Wayland the
             // hotkey must come from the compositor (see compositor.rs).
             if compositor::hotkey_backend() == "native" {
-                if let Some(registered) = register_hotkey(app.handle(), &cfg.hotkey) {
-                    // Persist fallback if the saved hotkey was unusable.
-                    if registered != cfg.hotkey {
-                        if let Some(state) = app.try_state::<AppState>() {
-                            let mut guard = state.config.lock().unwrap_or_else(|e| e.into_inner());
-                            guard.hotkey = registered;
-                            let _ = config::save(&state.config_path, &guard);
+                match register_hotkey(app.handle(), &cfg.hotkey) {
+                    Some(registered) => {
+                        // Persist fallback if the saved hotkey was unusable.
+                        if registered != cfg.hotkey {
+                            if let Some(state) = app.try_state::<AppState>() {
+                                let mut guard = state.config.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.hotkey = registered;
+                                let _ = config::save(&state.config_path, &guard);
+                            }
                         }
+                    }
+                    None => {
+                        // With no working hotkey the overlay is unreachable, so
+                        // open Settings and leave a notice for the page.
+                        if let Some(state) = app.try_state::<AppState>() {
+                            *state
+                                .pending_notice
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner()) = Some(format!(
+                                "Could not register global hotkey '{}'. Pick another below.",
+                                cfg.hotkey
+                            ));
+                        }
+                        commands::open_settings_window(app.handle(), None);
                     }
                 }
             }
@@ -111,6 +130,7 @@ pub fn run() {
             commands::set_autostart,
             commands::list_apps,
             commands::take_pending_slot,
+            commands::take_pending_notice,
             commands::get_hotkey_status,
             commands::install_compositor_hotkey,
         ])

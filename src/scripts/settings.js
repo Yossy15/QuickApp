@@ -238,10 +238,25 @@ async function consumePendingSlot() {
   }
 }
 
+async function consumePendingNotice() {
+  try {
+    const notice = await invoke("take_pending_notice");
+    if (notice) {
+      hotkeyNote.textContent = notice;
+      hotkeyNote.hidden = false;
+    }
+  } catch {
+    /* pending notice is best-effort */
+  }
+}
+
 getCurrentWindow().onFocusChanged(({ payload: focused }) => {
   // Skip until init() has rendered the slot rows, otherwise focusSlot would
   // find no inputs while take_pending_slot already cleared the value.
-  if (focused && uiReady) consumePendingSlot();
+  if (focused && uiReady) {
+    consumePendingSlot();
+    consumePendingNotice();
+  }
 });
 
 async function init() {
@@ -279,6 +294,7 @@ async function init() {
   uiReady = true;
   // Covers the case where the window was focused while init() was still running.
   consumePendingSlot();
+  consumePendingNotice();
 }
 
 init();
