@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Position, WebviewWindow};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -222,7 +222,19 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .icon(icon)
         .tooltip("Quick Launcher")
         .menu(&menu)
-        .show_menu_on_left_click(true)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            // Left click toggles the overlay like a normal launcher; the
+            // menu stays on right click.
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(tray.app_handle());
+            }
+        })
         .on_menu_event(|app, e| match e.id().as_ref() {
             "open" => show_main(app),
             "settings" => commands::open_settings_window(app, None),
